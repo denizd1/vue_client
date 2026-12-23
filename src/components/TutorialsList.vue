@@ -355,10 +355,13 @@ export default {
       this.loading = true;
       try {
         const params = this.getRequestParams(
-          this.page,
+          1,
           this.tutorialCount || 10000,
           this.methodarr,
         );
+        params["idsOnly"] = true;
+        this.attachAreaJsonParam(params);
+
         const response = await TutorialDataService.getAll(params);
         const allIds = response.data.tutorials.map((t) => t.id);
 
@@ -366,15 +369,14 @@ export default {
         this.selected = [];
         await this.$nextTick();
 
-        // 🧠 Yeni referanslı kopya ata
-        this.selected = JSON.parse(JSON.stringify([...new Set(allIds)]));
+        this.selected = Array.from(new Set(allIds));
 
         // 🔁 v-data-table’ı yenile
         this.componentKey = Date.now(); // benzersiz key
         await this.$nextTick();
 
         // 🟢 Bilgilendirme
-        this.modalMessage = `Filtreye uyan ${allIds.length} kayıt seçildi.`;
+        this.modalMessage = `Filtreye uyan ${this.selected.length} kayıt seçildi.`;
         this.modalType = "info";
         this.modalVisible = true;
       } catch (err) {
@@ -384,6 +386,38 @@ export default {
         this.modalVisible = true;
       } finally {
         this.loading = false;
+      }
+    },
+    attachAreaJsonParam(params) {
+      if (!this.areaJson) return;
+      if (
+        typeof this.areaJson === "number" ||
+        (typeof this.areaJson === "string" && /^\d+$/.test(this.areaJson))
+      ) {
+        params["areaJson"] = this.areaJson;
+      } else {
+        const geom =
+          this.areaJson.geometry ||
+          this.areaJson[0]?.geometry ||
+          this.areaJson;
+
+        if (geom?.coordinates?.[0]) {
+          // Orijinal/frozen GeoJSON koordinat dizisini bozmamak için kopya oluştur
+          const coords = geom.coordinates[0].slice();
+          const first = coords[0];
+          const last = coords[coords.length - 1];
+          if (
+            first &&
+            last &&
+            (first[0] !== last[0] || first[1] !== last[1])
+          ) {
+            coords.push([...first]);
+          }
+          params["areaJson"] = JSON.stringify({
+            type: "Polygon",
+            coordinates: [coords],
+          });
+        }
       }
     },
     /*
@@ -427,45 +461,7 @@ export default {
         this.methodarr,
       );
 
-      // Eğer geojson seçildiyse ekle
-      // Eğer areaJson doluysa işlem yap
-      if (this.areaJson) {
-        // 1. DURUM: Gelen veri bir ID ise (Sayı veya sadece rakamlardan oluşan String)
-        if (
-          typeof this.areaJson === "number" ||
-          (typeof this.areaJson === "string" && /^\d+$/.test(this.areaJson))
-        ) {
-          params["areaJson"] = this.areaJson;
-        }
-        // 2. DURUM: Gelen veri bir Geometri objesi ise
-        else {
-          const geom =
-            this.areaJson.geometry ||
-            this.areaJson[0]?.geometry ||
-            this.areaJson;
-
-          if (geom?.coordinates?.[0]) {
-            const coords = geom.coordinates[0];
-            const first = coords[0];
-            const last = coords[coords.length - 1];
-            // Poligonu kapatma kontrolü
-            if (
-              first &&
-              last &&
-              (first[0] !== last[0] || first[1] !== last[1])
-            ) {
-              coords.push([...first]);
-              console.log("✅ Liste poligonu otomatik kapatıldı:", coords);
-            }
-            // Koordinatları parametreye ekle
-            // Backend JSON.parse yaptığı için stringify olarak gönderiyoruz
-            params["areaJson"] = JSON.stringify({
-              type: "Polygon",
-              coordinates: [coords],
-            });
-          }
-        }
-      }
+      this.attachAreaJsonParam(params);
 
       // ✅ SearchText eklendi (LeftNav.vue’den geliyor)
       const text = this.$store.state.searchParam.searchText;
@@ -543,16 +539,15 @@ export default {
           // Create a URL for the Blob
           const blobURL = window.URL.createObjectURL(blob);
 
-          // Create an anchor element for the download
           const a = document.createElement("a");
           a.href = blobURL;
-
           a.download = "sonuclar" + new Date().toLocaleDateString() + ".xlsx";
-
-          // Trigger a click event on the anchor element to initiate the download
+          document.body.appendChild(a);
           a.click();
+          document.body.removeChild(a);
 
-          // Optionally, do any other necessary post-download actions here
+          // Blob URL bellek sızıntısını önle
+          setTimeout(() => window.URL.revokeObjectURL(blobURL), 5000);
         } else {
           throw new Error(
             `Failed to fetch XLSX file. Status: ${response.status}`,
@@ -609,30 +604,30 @@ export default {
         }
       }
 
-      // 🩵 Eğer geojson bir koordinat dizisiyse, poligonu otomatik kapat
+      // 🩵 Eğer geojson bir koordinat dizisiyse, kopya üzerinde poligonu kapat
       if (excelParams.geojson && Array.isArray(excelParams.geojson)) {
-        const g = excelParams.geojson;
+        const g = excelParams.geojson.slice();
         const first = g[0];
         const last = g[g.length - 1];
 
-        // Son nokta ile ilk nokta aynı değilse kapat
         if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
-          excelParams.geojson.push([...first]);
-          console.log("✅ Poligon otomatik kapatıldı:", excelParams.geojson);
+          g.push([...first]);
         }
+        excelParams.geojson = g;
       }
 
-      // 🔧 API seçimi
+      // 🔧 API seçimi: poligon/ilçe (geojson) varsa POST /findAllGeo kullan
+      // (GET query-string dizi sınırını ve 3B koordinat serileştirme sorunlarını önler)
       const apiCall =
-        format === "kmlexport"
+        format === "kmlexport" || excelParams.geojson != null
           ? TutorialDataService.findAllGeo
           : TutorialDataService.findAllgetAll;
 
       // 🚀 Çağrı
       apiCall(excelParams)
         .then((response) => {
-          if (format === "kmlexport") addLinestoCollection(response.data);
-          else this.handleBlobResponse(response);
+          if (format === "kmlexport") return addLinestoCollection(response.data);
+          return this.handleBlobResponse(response);
         })
         .catch((err) => {
           console.error("Excel export error:", err);
@@ -647,7 +642,7 @@ export default {
     bus.$emit("renderMap");
     this.retrieveTutorials();
 
-    bus.$on("searchParam", () => {
+    this._onSearchParam = () => {
       const s = this.$store.state.searchParam;
       this.areaJson = null;
 
@@ -663,9 +658,9 @@ export default {
 
       this.retrieveTutorials();
       this.componentKey += 1;
-    });
+    };
 
-    bus.$on("clearAll", (flag) => {
+    this._onClearAll = (flag) => {
       this.tutorials = [];
       this.searchTitle = "";
       this.areaJson = null;
@@ -691,10 +686,9 @@ export default {
         this.retrieveTutorials();
         this.componentKey += 1;
       }
-      // bus.$emit("clearAll");
-      // bus.$emit("clearNav");
-    });
-    bus.$on("areaJson", (data) => {
+    };
+
+    this._onAreaJson = (data) => {
       this.calisma_amaci = this.$store.state.searchParam.calisma_amaci;
       this.calisma_tarihi = this.$store.state.searchParam.calisma_tarihi;
       this.proje_kodu = this.$store.state.searchParam.proje_kodu;
@@ -709,7 +703,16 @@ export default {
       this.selectedDistrict = null;
       this.page = 1;
       this.retrieveTutorials();
-    });
+    };
+
+    bus.$on("searchParam", this._onSearchParam);
+    bus.$on("clearAll", this._onClearAll);
+    bus.$on("areaJson", this._onAreaJson);
+  },
+  beforeDestroy() {
+    bus.$off("searchParam", this._onSearchParam);
+    bus.$off("clearAll", this._onClearAll);
+    bus.$off("areaJson", this._onAreaJson);
   },
 };
 </script>

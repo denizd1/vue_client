@@ -42,7 +42,7 @@
         layer-type="base"
       />
       <l-control :position="'topright'">
-        <div class="coordinates" v-if="coordinates">{{ coordinates }}</div>
+        <div ref="coordBox" class="coordinates" style="display: none"></div>
         <!-- need a small button for on/off to show faults -->
         <!-- text will be 'Fayları Göster' if button is off, 'Fayları Gizle' when button is on -->
         <!-- also needs to trigger a method when turned on -->
@@ -159,9 +159,15 @@ import "leaflet-draw/dist/leaflet.draw.css";
 import "leaflet-draw";
 
 import citiesLatLongjson from "../../../app/cities_of_turkey.json";
-// import iconUrl from "leaflet/dist/images/marker-icon.png";
+import defaultMarkerIconUrl from "leaflet/dist/images/marker-icon.png";
+import defaultMarkerIcon2xUrl from "leaflet/dist/images/marker-icon-2x.png";
 import shadowUrl from "leaflet/dist/images/marker-shadow.png";
 delete Icon.Default.prototype._getIconUrl;
+Icon.Default.mergeOptions({
+  iconRetinaUrl: defaultMarkerIcon2xUrl,
+  iconUrl: defaultMarkerIconUrl,
+  shadowUrl,
+});
 import DatatoGeoJson from "../components/DatatoGeoJson.vue";
 import seismicIcon from "../assets/seismic.png";
 import emIcon from "../assets/battery.png";
@@ -176,6 +182,89 @@ import heliIcon from "../assets/heli.png";
 import drone_magnetic from "../assets/drone_magnetic.png";
 import drone_ortophoto from "../assets/drone_ortophoto.png";
 import drone_radiometric from "../assets/drone_radiometric.png";
+
+// 13 yöntem ikonunu modül seviyesinde tek seferde üret ve önbellekle
+// (64.000+ nokta çiziminde her marker için yeniden icon ve Icon.Default.mergeOptions oluşturmayı önler)
+function createMethodIcon(imgUrl) {
+  return icon(
+    Object.assign({}, Icon.Default.prototype.options, {
+      iconRetinaUrl: imgUrl,
+      iconUrl: imgUrl,
+      shadowUrl,
+      iconSize: [42, 42],
+    }),
+  );
+}
+
+const METHOD_ICONS = {
+  seismic: createMethodIcon(seismicIcon),
+  em: createMethodIcon(emIcon),
+  heli: createMethodIcon(heliIcon),
+  welllog: createMethodIcon(welllogIcon),
+  grav: createMethodIcon(gravIcon),
+  mag: createMethodIcon(magIcon),
+  radio: createMethodIcon(radioIcon),
+  satellite: createMethodIcon(satelliteIcon),
+  airBorne: createMethodIcon(airBorneIcon),
+  susceptibility: createMethodIcon(susceptibilityIcon),
+  drone_magnetic: createMethodIcon(drone_magnetic),
+  drone_ortophoto: createMethodIcon(drone_ortophoto),
+  drone_radiometric: createMethodIcon(drone_radiometric),
+};
+
+// Orijinal ardışık if öncelik sırasını birebir koruyarak önbellekten ikon döndürür
+function resolveMarkerIcon(props) {
+  if (!props) return null;
+  const yontem = props.yontem || "";
+  const altYontem = props.alt_yontem || "";
+
+  if (altYontem === "IHA (Radyometri)" || yontem === "IHA (Radyometri)") {
+    return METHOD_ICONS.drone_radiometric;
+  }
+  if (altYontem === "IHA (Ortofoto)" || yontem === "IHA (Ortofoto)") {
+    return METHOD_ICONS.drone_ortophoto;
+  }
+  if (altYontem === "IHA (Manyetik)" || yontem === "IHA (Manyetik)") {
+    return METHOD_ICONS.drone_magnetic;
+  }
+  if (altYontem === "Suseptibilite") {
+    return METHOD_ICONS.susceptibility;
+  }
+  if (
+    altYontem.includes("Havadan") &&
+    !altYontem.includes("Elektromanyetik")
+  ) {
+    return METHOD_ICONS.airBorne;
+  }
+  if (altYontem === "Uydu Görüntüsü") {
+    return METHOD_ICONS.satellite;
+  }
+  if (altYontem === "Radyometri") {
+    return METHOD_ICONS.radio;
+  }
+  if (altYontem === "Manyetik") {
+    return METHOD_ICONS.mag;
+  }
+  if (altYontem === "Gravite") {
+    return METHOD_ICONS.grav;
+  }
+  if (yontem === "Kuyu Ölçüleri") {
+    return METHOD_ICONS.welllog;
+  }
+  if (altYontem === "Havadan Elektromanyetik") {
+    return METHOD_ICONS.heli;
+  }
+  if (yontem === "Elektrik ve Elektromanyetik Yöntemler") {
+    return METHOD_ICONS.em;
+  }
+  if (yontem === "Sismik Yöntemler") {
+    return METHOD_ICONS.seismic;
+  }
+  return null;
+}
+
+// Ölçek/sınır GeoJSON katmanları için oturum içi bellek önbelleği
+const geoJsonScaleCache = new Map();
 
 /*
 Feature types:
@@ -273,7 +362,8 @@ function onEachFeature(feature, layer) {
         TutorialDataService.findAllGeo(params)
           .then((response) => {
             let data = response.data;
-            v.markers = data.resPoints || data; // ✅ FeatureCollection garanti
+            const points = data.resPoints || data;
+            v.markers = points ? Object.freeze(points) : null;
             v.polyline = data.resLines || [];
           })
           .then(() => {
@@ -286,6 +376,7 @@ function onEachFeature(feature, layer) {
 
           .catch((e) => {
             console.log(e);
+            bus.$emit("loading", false);
           });
         bus.$emit("areaJson", v.geojson.features);
       },
@@ -404,8 +495,8 @@ function onEachFeature(feature, layer) {
           TutorialDataService.findAllGeo(params)
             .then((response) => {
               let data = response.data;
-              if (data.resPoints) data = data.resPoints; // her iki formatı destekle
-              v.markers = data;
+              const points = data.resPoints || data;
+              v.markers = points ? Object.freeze(points) : null;
               v.polyline = response.data.resLines || [];
             })
             .then(() => {
@@ -576,238 +667,28 @@ export default {
         },
       ],
       geoJsonOptions: {
+        pointToLayer: (feature, latlng) => {
+          const customIcon = resolveMarkerIcon(feature.properties);
+          return L.marker(latlng, customIcon ? { icon: customIcon } : undefined);
+        },
         onEachFeature: (feature, layer) => {
-          const div = document.createElement("div");
-
-          const button = document.createElement("button");
-          button.innerHTML = feature.properties.nokta_adi;
-          button.onclick = () => {
-            let routeData = this.$router.resolve({
-              name: "calisma",
-              params: {
-                id: feature.properties.id,
-              },
-            });
-            window.open(routeData.href, "_blank");
-          };
-
-          div.appendChild(button);
-          layer.bindPopup(div);
-          var customicon = null;
-
-          if (feature.properties.yontem == "Sismik Yöntemler") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: seismicIcon,
-              iconUrl: seismicIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                seismicIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (
-            feature.properties.yontem == "Elektrik ve Elektromanyetik Yöntemler"
-          ) {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: emIcon,
-              iconUrl: emIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                emIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.alt_yontem == "Havadan Elektromanyetik") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: heliIcon,
-              iconUrl: heliIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                heliIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.yontem == "Kuyu Ölçüleri") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: welllogIcon,
-              iconUrl: welllogIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                welllogIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.alt_yontem == "Gravite") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: gravIcon,
-              iconUrl: gravIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                gravIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.alt_yontem == "Manyetik") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: magIcon,
-              iconUrl: magIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                magIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.alt_yontem == "Radyometri") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: radioIcon,
-              iconUrl: radioIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                radioIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (feature.properties.alt_yontem == "Uydu Görüntüsü") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: satelliteIcon,
-              iconUrl: satelliteIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                satelliteIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          if (
-            feature.properties.alt_yontem.includes("Havadan") &&
-            !feature.properties.alt_yontem.includes("Elektromanyetik")
-          ) {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: airBorneIcon,
-              iconUrl: airBorneIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                airBorneIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          //icon for susceptibility
-          if (feature.properties.alt_yontem == "Suseptibilite") {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: susceptibilityIcon,
-              iconUrl: susceptibilityIcon,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                susceptibilityIcon,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          //icon for drone magnetic
-          if (
-            feature.properties.alt_yontem == "IHA (Manyetik)" ||
-            feature.properties.yontem == "IHA (Manyetik)"
-          ) {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: drone_magnetic,
-              iconUrl: drone_magnetic,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                drone_magnetic,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          //icon for drone ortophoto
-          if (
-            feature.properties.alt_yontem == "IHA (Ortofoto)" ||
-            feature.properties.yontem == "IHA (Ortofoto)"
-          ) {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: drone_ortophoto,
-              iconUrl: drone_ortophoto,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                drone_ortophoto,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
-          //icon for drone radiometric
-          if (
-            feature.properties.alt_yontem == "IHA (Radyometri)" ||
-            feature.properties.yontem == "IHA (Radyometri)"
-          ) {
-            Icon.Default.mergeOptions({
-              iconRetinaUrl: drone_radiometric,
-              iconUrl: drone_radiometric,
-              shadowUrl: require("leaflet/dist/images/marker-shadow.png"),
-              iconSize: [42, 42],
-            });
-            customicon = icon(
-              Object.assign({}, Icon.Default.prototype.options, {
-                drone_radiometric,
-                shadowUrl,
-              }),
-            );
-            layer.setIcon(customicon);
-          }
+          // Lazy popup: DOM düğümleri yalnızca kullanıcı noktaya tıkladığında üretilir
+          layer.bindPopup(() => {
+            const div = document.createElement("div");
+            const button = document.createElement("button");
+            button.textContent = feature.properties.nokta_adi || "";
+            button.onclick = () => {
+              const routeData = this.$router.resolve({
+                name: "calisma",
+                params: {
+                  id: feature.properties.id,
+                },
+              });
+              window.open(routeData.href, "_blank");
+            };
+            div.appendChild(button);
+            return div;
+          });
         },
       },
       newgeojson: null,
@@ -890,16 +771,18 @@ export default {
             },
           ],
         };
-        this.geojson = newgeojson;
+        this.geojson = Object.freeze(newgeojson);
         this.geojsonSelector = true;
 
         bus.$emit("sendResults");
       });
     },
     updateCoordinates(event) {
-      this.coordinates = `${event.latlng.lat.toFixed(
-        4,
-      )}, ${event.latlng.lng.toFixed(4)}`;
+      const el = this.$refs.coordBox;
+      if (el) {
+        el.style.display = "block";
+        el.textContent = `${event.latlng.lat.toFixed(4)}, ${event.latlng.lng.toFixed(4)}`;
+      }
     },
     /*
     get data from data service
@@ -961,12 +844,11 @@ export default {
             let data = response.data;
 
             if (data.resPoints) {
-              // Normal mod (küçük dataset)
-              this.markers = data.resPoints;
+              // Object.freeze: Vue 2'nin 64K+ GeoJSON özelliğine reaktif getter/setter eklemesini engeller
+              this.markers = Object.freeze(data.resPoints);
               this.polyline = data.resLines || [];
             } else {
-              // Lite mod (büyük dataset)
-              this.markers = data; // doğrudan FeatureCollection
+              this.markers = data ? Object.freeze(data) : null;
               this.polyline = [];
             }
           })
@@ -981,6 +863,7 @@ export default {
           })
           .catch((e) => {
             console.log(e);
+            bus.$emit("loading", false);
           });
       }
     },
@@ -1018,18 +901,24 @@ export default {
     */
     async scaleService(val) {
       this.removePolygonLayer();
-      const response = await api.get(`/getGeoJson${val}`);
+      let data = geoJsonScaleCache.get(val);
+      if (!data) {
+        const response = await api.get(`/getGeoJson${val}`);
+        data = Object.freeze(response.data);
+        geoJsonScaleCache.set(val, data);
+      }
 
-      const data = await response.data;
-
-      // this.$refs.map.mapObject.invalidateSize();
       this.geojson = data;
       this.showGeojson = true;
       this.$refs.map.setCenter([39.9208, 32.8541]);
       this.$refs.map.setZoom(6);
       if (val === 0 && this.selectedCityparam != null) {
         this.$nextTick(() => {
-          if (this.$refs.geojsonLayer && this.$refs.geojsonLayer.mapObject) {
+          if (
+            this.$refs.geojsonLayer &&
+            this.$refs.geojsonLayer.mapObject &&
+            this.$refs.geojsonLayer.mapObject._layers[this.selectedCityparam]
+          ) {
             this.$refs.geojsonLayer.mapObject._layers[
               this.selectedCityparam
             ]._path.classList.add("selected");
@@ -1125,15 +1014,15 @@ export default {
     this.$nextTick(() => {
       this.map = this.$refs.map.mapObject; // work as expected
     });
-    bus.$on("renderMap", () => {
+
+    this._onRenderMap = () => {
       setTimeout(() => {
         if (this.$refs.map) {
-          //mapObject is a property that is part of leaflet
           this.$refs.map.mapObject.invalidateSize();
         }
       }, 200);
-    });
-    bus.$on("sendResults", () => {
+    };
+    this._onSendResults = () => {
       var city = this.$store.state.searchParam.il;
       var district = this.$store.state.searchParam.ilce;
       var method = this.$store.state.searchParam.yontem;
@@ -1211,13 +1100,11 @@ export default {
           params["geojson"] = this.geojson.features[0].geometry.coordinates[0];
           bus.$emit("areaJson", this.geojson.features);
         }
-        //this.polyline = [];
-        //this.markers = [];
         TutorialDataService.findAllGeo(params)
           .then((response) => {
             let data = response.data;
-            if (data.resPoints) data = data.resPoints; // her iki formatı destekle
-            this.markers = data;
+            const points = data.resPoints || data;
+            this.markers = points ? Object.freeze(points) : null;
             this.polyline = response.data.resLines || [];
           })
           .then(() => {
@@ -1229,6 +1116,7 @@ export default {
           })
           .catch((e) => {
             console.log(e);
+            bus.$emit("loading", false);
           });
       }
       if (this.geojsonSelector === false) {
@@ -1253,39 +1141,28 @@ export default {
         this.polyline = [];
         this.markers = [];
       }
-    });
-
-    bus.$on("fireScalechange", (val) => {
+    };
+    this._onFireScalechange = (val) => {
       this.changeScale(val);
-    });
-
-    bus.$on("hideGeojson", (data) => {
+    };
+    this._onHideGeojson = (data) => {
       this.showGeojson = data;
-    });
-    bus.$on("plotGeojson", (data, center, flag) => {
+    };
+    this._onPlotGeojson = (data, center, flag) => {
       if (flag === "geojsonFlag") {
         this.geojsonSelector = true;
       }
-      // this.polyline = [];
-      // this.markers = [];
-      // this.methodarr = [];
-      // this.markerReady = false;
-      // this.clusterKey++;
-      // bus.$emit("clearNavSelections");
-
-      // this.selectedCityparam = null;
-      // this.selectedDistrict = null;
       this.$refs.map.setCenter(center);
       this.$refs.map.setZoom(12);
-      this.geojson = data;
+      this.geojson = data ? Object.freeze(data) : null;
       this.showGeojson = true;
-    });
-    bus.$on("clearMap", () => {
+    };
+    this._onClearMap = () => {
       this.cleaner();
       bus.$emit("clearNavSelections");
       this.removePolygonLayer();
-    });
-    bus.$on("clearAll", () => {
+    };
+    this._onClearAll = () => {
       bus.$emit("clearNavSelections");
       this.cleaner();
 
@@ -1294,8 +1171,8 @@ export default {
       this.clusterKey++;
       this.$refs.map.setCenter([39.9208, 32.8541]);
       this.$refs.map.setZoom(6);
-    });
-    bus.$on("searchDatatoMap", (param) => {
+    };
+    this._onSearchDatatoMap = (param) => {
       bus.$emit("clearMap");
       this.cleaner();
       this.selectedCityparam = null;
@@ -1315,14 +1192,33 @@ export default {
         null,
         "userSearch",
       );
-    });
+    };
+
+    bus.$on("renderMap", this._onRenderMap);
+    bus.$on("sendResults", this._onSendResults);
+    bus.$on("fireScalechange", this._onFireScalechange);
+    bus.$on("hideGeojson", this._onHideGeojson);
+    bus.$on("plotGeojson", this._onPlotGeojson);
+    bus.$on("clearMap", this._onClearMap);
+    bus.$on("clearAll", this._onClearAll);
+    bus.$on("searchDatatoMap", this._onSearchDatatoMap);
+  },
+  beforeDestroy() {
+    bus.$off("renderMap", this._onRenderMap);
+    bus.$off("sendResults", this._onSendResults);
+    bus.$off("fireScalechange", this._onFireScalechange);
+    bus.$off("hideGeojson", this._onHideGeojson);
+    bus.$off("plotGeojson", this._onPlotGeojson);
+    bus.$off("clearMap", this._onClearMap);
+    bus.$off("clearAll", this._onClearAll);
+    bus.$off("searchDatatoMap", this._onSearchDatatoMap);
   },
   // now need to watch the showFaults variable and add/remove the faults layer
   watch: {
     showFaults: function (newVal) {
       if (newVal && this.faultsGeojson === null) {
         api.get("/getGeoJson2").then((response) => {
-          this.faultsGeojson = response.data;
+          this.faultsGeojson = Object.freeze(response.data);
         });
       }
     },

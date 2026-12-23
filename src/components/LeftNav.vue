@@ -563,16 +563,62 @@ export default {
   },
   methods: {
     getDistinctValues(querytype) {
-      const params = {
-        column: [
+      const queryTypeToSelectedValues = {
+        yontem: [
           "calisma_amaci",
+          "proje_kodu",
+          "kuyu_arsiv_no",
+          "jeofizik_arsiv_no",
+          "derleme_no",
+          "cd_no",
           "calisma_tarihi",
+        ],
+        amac: [
+          "proje_kodu",
+          "kuyu_arsiv_no",
+          "jeofizik_arsiv_no",
+          "derleme_no",
+          "cd_no",
+          "calisma_tarihi",
+        ],
+        tarih: [
           "proje_kodu",
           "kuyu_arsiv_no",
           "jeofizik_arsiv_no",
           "derleme_no",
           "cd_no",
         ],
+        proje: [
+          "kuyu_arsiv_no",
+          "jeofizik_arsiv_no",
+          "derleme_no",
+          "cd_no",
+        ],
+        kuyu: ["jeofizik_arsiv_no", "derleme_no", "cd_no"],
+        jeofizik: ["derleme_no", "cd_no"],
+        derleme: ["cd_no"],
+      };
+
+      const selectedValues = queryTypeToSelectedValues[querytype];
+      if (!selectedValues || !selectedValues.length) return;
+
+      // calisma_tarihi yılları istemcide üretildiği için sunucudan gereksiz yere istenmez;
+      // yalnızca aktif querytype için gerekli kolonlar sorgulanır.
+      const columnsToRequest = selectedValues.filter(
+        (col) => col !== "calisma_tarihi",
+      );
+
+      if (selectedValues.includes("calisma_tarihi")) {
+        this.calisma_tarihi = Array.from(
+          { length: new Date().getFullYear() - 1935 + 11 },
+          (v, k) => k + 1935,
+        ).reverse();
+      }
+
+      if (!columnsToRequest.length) return;
+
+      const params = {
+        column: columnsToRequest,
       };
       params["il"] = this.cityControl ? this.cityControl : null;
       params["ilce"] = this.districtControl ? this.districtControl : null;
@@ -602,65 +648,22 @@ export default {
       ) {
         params["geojson"] = this.$store.state.searchParam.coords;
       }
+
+      // Yarış koşulu (race condition) koruması: geç gelen eski yanıt yeni seçimi ezmesin
+      this._distinctSeq = (this._distinctSeq || 0) + 1;
+      const requestSeq = this._distinctSeq;
+
       TutorialDataService.distinct(params)
         .then((response) => {
-          // Define a mapping of querytype to selected values
-          const queryTypeToSelectedValues = {
-            yontem: [
-              "calisma_amaci",
-              "proje_kodu",
-              "kuyu_arsiv_no",
-              "jeofizik_arsiv_no",
-              "derleme_no",
-              "cd_no",
-              "calisma_tarihi",
-            ],
-            amac: [
-              "proje_kodu",
-              "kuyu_arsiv_no",
-              "jeofizik_arsiv_no",
-              "derleme_no",
-              "cd_no",
-              "calisma_tarihi",
-            ],
-            tarih: [
-              "proje_kodu",
-              "kuyu_arsiv_no",
-              "jeofizik_arsiv_no",
-              "derleme_no",
-              "cd_no",
-            ],
-            proje: [
-              "kuyu_arsiv_no",
-              "jeofizik_arsiv_no",
-              "derleme_no",
-              "cd_no",
-            ],
-            kuyu: ["jeofizik_arsiv_no", "derleme_no", "cd_no"],
-            jeofizik: ["derleme_no", "cd_no"],
-            derleme: ["cd_no"],
-          };
-
-          // Get the selected values based on the querytype
-          const selectedValues = queryTypeToSelectedValues[querytype];
-
-          // Update the data properties with the selected values
-          selectedValues.forEach((property) => {
-            if (property !== "calisma_tarihi") {
-              this[property] =
-                response.data[property] !== null
-                  ? response.data[property].filter((elem) => elem !== null)
-                  : null;
-            } else {
-              //fill calisma_tarihi with years from current year to 1935
-              this.calisma_tarihi = Array.from(
-                { length: new Date().getFullYear() - 1935 + 11 },
-                (v, k) => k + 1935,
-              ).reverse();
-            }
+          if (requestSeq !== this._distinctSeq) return;
+          columnsToRequest.forEach((property) => {
+            this[property] =
+              response.data[property] !== null &&
+              response.data[property] !== undefined
+                ? response.data[property].filter((elem) => elem !== null)
+                : null;
           });
         })
-
         .catch((e) => {
           console.log(e);
         });
@@ -857,31 +860,26 @@ export default {
       this.logOut();
     });
 
-    bus.$on("geojsonSelectCity", (geojsonCity) => {
+    this._onGeojsonSelectCity = (geojsonCity) => {
       this.cityControl = geojsonCity;
       this.districtControl = null;
-    });
-    bus.$on("clearNavSelections", () => {
+    };
+    this._onClearNavSelections = () => {
       this.methodControl = null;
       this.cityControl = null;
       this.districtControl = null;
-      //de-select all scale controls
       for (let i = 0; i < this.scaleControls.length; i++) {
         this.scaleControls[i].checked = false;
       }
-    });
+    };
 
-    // bus.$on("clearNav", () => {
-    //   this.methodSelect.filter((item) => {
-    //     item.checked = false;
-    //   });
-    //   this.scaleControls.filter((item) => {
-    //     item.checked = false;
-    //   });
-    // });
+    bus.$on("geojsonSelectCity", this._onGeojsonSelectCity);
+    bus.$on("clearNavSelections", this._onClearNavSelections);
   },
   beforeDestroy() {
     EventBus.remove("logout");
+    bus.$off("geojsonSelectCity", this._onGeojsonSelectCity);
+    bus.$off("clearNavSelections", this._onClearNavSelections);
   },
   watch: {
     methodControl: {
